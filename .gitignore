@@ -1,0 +1,6 @@
+*.pyc
+logs-*-sparse-*
+logs-*-dense-*
+
+keep first few logs
+!/logs-xsjfislx31-*

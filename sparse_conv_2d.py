@@ -262,12 +262,15 @@ def set_block_sparsity(
             H.append(l.get_hessian())
     
     H = sorted(H)
+    #Comment here for Fast or Slow gradual psarsification
     #Q_step = [20, 15, 10]
     Q_step = [12, 8, 5] 
     
     for l in model2.layers:
         if type(l) == SparseBlockConv2d :
-
+            # Yes, they use the trace of the hessian to decide which layers should be more sparsified 
+            # THEN sparsify in each layer the least significant blocks
+            # not explained in the article that there is a per-layer metric and a per-block metric
             i= H.index(l.get_hessian())
             j = 0 if i<len(H)/3 else 1 if i<2*len(H)/3 else 2
             z_step = Q_step[j]
@@ -285,6 +288,7 @@ def set_block_sparsity(
             elif row ==2 :
                 r = l.zeros_volumes_per_block(
                     D[l.name] if l.name in D else 0.5, step, z_step,[2,4]
+                    #step is a bool for verbosity, z_step is the one actually matters
                 )
                 
             if r.find("No")<0 :
@@ -314,7 +318,7 @@ def set_block_sparsity_priority(
     #import pdb; pdb.set_trace()
     G = False
     for l,h in H:
-        if type(l) == SparseBlockConv2d and h >0:
+        if type(l) == SparseBlockConv2d: #and h >0: # dangerous conditional?
 
             #import pdb; pdb.set_trace()
             gamma = l.get_gamma()
@@ -810,7 +814,7 @@ class SparseBlockConv2d(tf.keras.layers.Conv2D):
         Y = np.matmul(Y,Y.transpose())
         return np.linalg.det(Y)
     def volume_by_euclidian(self,X, T = 0.00000001):
-        Y = X.flatten()
+        Y = X.numpy().flatten() # needed probably due to eager execution
         S = np.sum(Y*Y)
         return S if np.abs(S)>T else 0.0
     def volume_by_variance(self,X):
@@ -1468,15 +1472,31 @@ class SparseBlockConv2d(tf.keras.layers.Conv2D):
         zero_rate = 1 - sparse_rate
 
         count = 0
+        #GradientGradient(top of file) and get_gamma_w_cnout() decide the pruning method.
+        # GradientGradient+volume by L1 =block Optimal Brain Damage
+        # else
+        # volume by L1 = sum |w_i|
+        # volume by euc = sum w_i**2 =L2
+        # volume by var = sum (w_i-mean(w_i))  
 
-        K = self.kernel**2  if GradientGradient else  self.kernel
-        AA = (np.max(np.finfo(np.float32).eps+ tf.abs(self.get_gradient()))*K*self.get_gamma()).numpy()
+        K = self.kernel**2  if GradientGradient else  self.kernel #this is elementwise multiplication
+        ## Optimal Brain Damage (LeCun et al. 1990): zeroing weight i raises the loss by
+        ## about 1/2 H_ii w_i^2, H_ii = the Hessian diagonal that GradientTwo 
+        ## stores with set_gradient, >= 0. AA is that saliency
+        ## and volume_by_l1 sums it over each block : the block OBD saliency.
+        ## Before the first Hessian pass the stored diagonal is all zeros: H_ii = 1 then,
+        ## i.e. magnitude pruning by w^2. for first iteration, hence in test.sh the "useless" iteration
+        H = self.get_gradient()
+        if tf.math.count_nonzero(H) == 0:
+            H = tf.ones_like(H)
+        AA = (H*K*self.get_gamma()).numpy() if GradientGradient else K*self.get_gamma().numpy()
 
-        
+
         L,TT = self.get_gamma_w_cnout(
             AA,
             self.volume_by_l1
             #self.volume_by_variance
+            #self.volume_by_euclidian
         )
 
 

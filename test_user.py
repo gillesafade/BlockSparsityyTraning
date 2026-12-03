@@ -1,3 +1,4 @@
+import os
 import tensorflow as tf
 import tensorflow.keras   as keras
 from tensorflow.keras.utils import to_categorical
@@ -8,6 +9,15 @@ from keras.callbacks import LambdaCallback
 from copy import deepcopy
 from sparse_conv_2d import SparseBlockConv2d, MakeItBlockSparse, \
     check, set_block_sparsity,set_block_sparsity_priority,MakeItBackToDense, GradientGradient
+from run_folders import load_source, latest
+
+## The sparse folder to work on that will be overwritten
+## None: the newest logs-<MACHINE>-sparse-<ID>.
+LOAD_FROM = None
+
+PRUNE_SCHEDULE = os.environ.get('PRUNE_SCHEDULE', 'gradual')
+if PRUNE_SCHEDULE not in ('gradual', 'priority'):
+    raise ValueError("PRUNE_SCHEDULE=%s, expected gradual or priority" % PRUNE_SCHEDULE)
 
 #from keras_applications.sparseresnet50 import ResNet50
 #from keras_applications.resnet50 import ResNet50
@@ -35,12 +45,14 @@ class SparseModel(keras.callbacks.Callback):
         if 'ZEROS'  in os.environ :
             ZEROS = True
         
-        if HESSIAN:
-            from hessian import  HessianMetrics, GradientTwo
+        if HESSIAN:#deactivated
+            from hessian import  HessianMetrics, GradientTwo, GradientTwoFast
             from fit import  FITMetrics, Gradient
             
-            G = GradientTwo(self.model,self.qtest,
-                            True if machine == "xsjfislx31" else False
+            # all layers in one pass; GradientTwo: one layer at a time, less memory. 
+            # GradientTwoFast currently breaks : eager mode+tf jacobian 
+            G = GradientTwoFast(self.model,self.qtest,False
+                            #True if machine == "xsjfislx31" else False
             )
             R = G.trace_hack_paolo(save_trace=True)
         if ZEROS:
@@ -52,17 +64,17 @@ class SparseModel(keras.callbacks.Callback):
             elif 'BLOCK_SPARSE' in os.environ:
                 row_sparse = 2
             
-            if machine == "xsjfislx32":
+            if PRUNE_SCHEDULE == 'gradual':
                 #import pdb; pdb.set_trace()
 
                 set_block_sparsity(self.model, None, False ,False,row_sparse)
-            else:
+            else: # 'priority'
                 set_block_sparsity_priority(self.model, 0.5,row_sparse)
 #                set_block_sparsity(self.model, None, False ,False,row_sparse)            
     
             
-IMAGENET = True
-CIFAR = False
+IMAGENET = False
+CIFAR = True
 DENSE=False
 
 def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shape = (224,224) ):
@@ -75,7 +87,8 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
 
     print("Evaluate")
     result = model2.evaluate(val_ds, verbose = 1) #2 if 'ZEROS' in os.environ else 1)
-    
+
+    print("saving to", logs)
 
     checkpoint_filepath = logs+'/checkpoint'
     model_checkpoint_callback = tf.keras.callbacks.ModelCheckpoint(
@@ -87,7 +100,12 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
     #import pdb; pdb.set_trace()
     C = [ model_checkpoint_callback]
     if 'HESSIAN'  in os.environ or 'ZEROS' in os.environ:
-        if 'HESSIAN'  in os.environ:
+        if CIFAR:
+            # CIFAR equivalent of train_ds_2.take(200) below. It is passed to
+            # the SparseModel callback, which only uses it if HESSIAN is
+            # enabled in on_epoch_begin (currently hard-coded to False there).
+            qtest = hessian_ds.take(200)
+        elif 'HESSIAN'  in os.environ:
             train_ds_2 = tf.keras.preprocessing.image_dataset_from_directory(
                 data_dir+"/train/", 
                 #subset="training",
@@ -131,37 +149,41 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
         print(hessian_computed)
         
         if not hessian_computed:
-            from hessian import  HessianMetrics, GradientTwo
+            from hessian import  HessianMetrics, GradientTwo, GradientTwoFast
             from fit import  FITMetrics, Gradient
 
-            print("reading training set",data_dir+"/train/")
-            train_ds = tf.keras.preprocessing.image_dataset_from_directory(
-                data_dir+"/train/", 
-                #subset="training",
-                seed = 1024-1,
-                label_mode = 'int',
-                image_size= shape,
-                #batch_size=128
-                batch_size=32
-            )
+            if CIFAR:
+                # post-training Hessian: per-layer trace stored with
+                # set_hessian(), then used by set_block_sparsity() in the next
+                # run to pick how fast each layer gets zeroed (12/8/5 %)
+                qtest = hessian_ds.take(HESSIAN_BATCHES)
+            else:
+                print("reading training set",data_dir+"/train/")
+                train_ds = tf.keras.preprocessing.image_dataset_from_directory(
+                    data_dir+"/train/",
+                    #subset="training",
+                    seed = 1024-1,
+                    label_mode = 'int',
+                    image_size= shape,
+                    #batch_size=128
+                    batch_size=32
+                )
 
-            qtest = train_ds.take(500)
+                qtest = train_ds.take(HESSIAN_BATCHES)
             if False:
                 # Fisher/Information
-                F = FITMetrics(model2, qtest,
-                True if machine == "xsjfislx31" and epoch==1 else False)
+                F = FITMetrics(model2, qtest)
                 R = F.trace_hack_paolo(save_gradient=True)
             
         
             else: # True :
 
                 # gradient of gradient information about this solution point 
-                G = GradientTwo(model2,qtest,
-                                True if machine == "xsjfislx31" else False
+                # all layers in one pass; GradientTwo: one layer at a time, less memory
+                G = GradientTwoFast(model2,qtest,False
+                                #True if machine == "xsjfislx31" else False#DECIDES IF EVERY LAYER OR ONLY ONE
                 )
                 R = G.trace_hack_paolo(save_trace=True)
-                GradientGradient = True
-            
             if False :
                 # gradient information about this solution point 
                 G2 = Gradient(model2,qtest)
@@ -205,7 +227,12 @@ if __name__ == "__main__":
         shapes = eval(os.environ['SHAPES'])
     except:
         MODEL  = 'resnet50'
-        shapes = (224,224)
+        shapes = (32,32) if CIFAR else (224,224)
+
+    data_dir   = os.environ['IMAGENET'] if 'IMAGENET' in os.environ else "/imagenet"
+    hessian_ds = None
+    # number of 32-image batches for the hessian estimate (original: 500)
+    HESSIAN_BATCHES = int(os.environ['HESSIAN_BATCHES']) if 'HESSIAN_BATCHES' in os.environ else 50
 
 
         
@@ -227,21 +254,71 @@ if __name__ == "__main__":
         return (i, label)
 
     print("MACHINE", machine)
-    weights = None
-    logs = "/dockerx/logs" + "-" + machine
-    files = os.listdir(logs)
     
-    for f in files:
-        if f.find("my_weights.model")>=0:
-            weights = "my_weights.model"
-        elif DENSE and f.find("my_weights_dense.model")>=0:
-            weights = "my_weights_dense.model"
-            
+    # Load from and save back to the same sparse folder; the dense one is never touched
+    names = ("my_weights.model", "my_weights_dense.model") if DENSE else ("my_weights.model",)
+    if LOAD_FROM is not None:
+        load_dir, weights = load_source(LOAD_FROM, names)
+    else:
+        _, load_dir, weights = latest(machine, "sparse", names)
+        if load_dir is None:
+            raise FileNotFoundError("no logs-%s-sparse-<ID> folder: run test.py first" % machine)
+    if "-dense-" in os.path.basename(os.path.normpath(load_dir)):
+        raise ValueError("%s is a dense folder, test_user.py would overwrite it" % load_dir)
+    logs = load_dir
+
+    if CIFAR:
+        from keras.datasets import cifar10
+
+        # load dataset
+        (x_train, y_train), (x_test, y_test) = cifar10.load_data()
+        # keep integer labels: the loss is SparseCategoricalCrossentropy,
+        # which expects class indices, not one-hot vectors
+        #y_train = to_categorical(y_train)
+        #y_test = to_categorical(y_test)
+        # convert from integers to floats
+        x_train = x_train.astype('float32')
+        x_test = x_test.astype('float32')
+        # normalize to range 0-1
+        x_train = x_train / 255.0
+        x_test = x_test / 255.0
+        print(x_test.shape)
+        print(y_test.shape)
+        # from_tensor_slices yields single samples (32,32,3); the model
+        # expects batches (None,32,32,3), so the datasets must be batched.
+        #
+        #  shuffle(10000): model.fit() does NOT shuffle a tf.data.Dataset (its
+        #   shuffle= argument is ignored for datasets). The ImageNet path gets
+        #   shuffling for free from image_dataset_from_directory (shuffle=True
+        #   by default), so we add it here to keep the same behaviour.
+        #   tf.data keeps a buffer of 10000 samples and draws randomly from it,
+        #   10000 of the 50000 images is an approximate shuffle
+        #   the valset is not shuffled since order does not change evaluation.    
+        BATCH = int(os.environ.get("BATCH", 128))
+        train_ds = tf.data.Dataset.from_tensor_slices((x_train, y_train)) \
+                     .shuffle(10000).batch(BATCH).prefetch(tf.data.AUTOTUNE)
+        val_ds   = tf.data.Dataset.from_tensor_slices((x_test, y_test)) \
+                     .batch(BATCH).prefetch(tf.data.AUTOTUNE)
+        # hessian_ds: the sample set for the Hessian estimate (GradientTwo in
+        #   hessian.py), the CIFAR replacement for the datasets boom() reads
+        #   from data_dir+"/train/" in the ImageNet path. It mirrors those:
+        #   batch 32 and seed 1024-1, as in the post-training hessian dataset.
+        #   It is separate from train_ds because:
+        #   - GradientTwo divides the loss and the second derivative by the
+        #     batch size, so the batch size changes the per-layer values that
+        #     set_block_sparsity() ranks; 32 keeps the original value.
+        #   - take(HESSIAN_BATCHES=500) * 32 = 16000 images; with train_ds
+        #     (batch 128) 500 batches would exceed the 50000 CIFAR images and
+        #     take() would silently return only 391.
+        #   The seed makes the sample sequence reproducible between runs, but
+        #   it still reshuffles on each pass (once per layer).
+        hessian_ds = tf.data.Dataset.from_tensor_slices((x_train, y_train)) \
+                       .shuffle(10000, seed = 1024-1).batch(32)
+
+
     if   IMAGENET :
 
         data_dir = os.environ['IMAGENET']
-        machine = os.environ['IMAGENET']
-        
         print("reading training set",data_dir+"/train/")
         train_ds = tf.keras.preprocessing.image_dataset_from_directory(
             data_dir+"/train/", 
@@ -273,8 +350,32 @@ if __name__ == "__main__":
 
         val_ds = val_ds.with_options(options)
         val_ds = val_ds.map(resize_with_crop)
-        
-    
+
+
+    if CIFAR:
+        print("CIFAR MODEL")
+        inputs = keras.layers.Input(shape=(x,y,3))
+
+        with mirrored_strategy.scope():
+            original_model = Model(
+                True,
+                None, # no imagenet weights for 32x32 / 10 classes
+                inputs,(x,y,3),
+                classes = 10,
+                backend=K,
+                layers = keras.layers,
+                models = keras.models,
+                utils   = keras.utils
+            )
+
+            opt = keras.optimizers.SGD(learning_rate=0.001)
+            loss = tf.keras.losses.SparseCategoricalCrossentropy()
+
+            model2 = MakeItBlockSparse(original_model)
+            model2.compile(optimizer=opt,
+                          loss=loss,
+                          metrics=['accuracy'])
+
     if IMAGENET:
         print("IMAGENET MODEL")
         inputs = keras.layers.Input(shape=(x,y,3))
@@ -311,8 +412,10 @@ if __name__ == "__main__":
         #
         
     if weights is not None:
-        print("reading the weights") 
-        model2.load_weights(logs+"/"+weights)
+        print("reading the weights", os.path.join(load_dir, weights))
+        model2.load_weights(os.path.join(load_dir, weights))
+    else:
+        print("no saved model found, starting from scratch")
         #check(model2)
         #model2.summary()
         #import pdb; pdb.set_trace()

@@ -1,0 +1,83 @@
+The various specificities and issues with this repo.
+
+Firstly, the docker command provided is for the creator's hardware An AMD GPU
+We need to first install the nvidia GPU drivers, then the nvidia container tools
+
+ON my machine, no docker but podman is installed.
+The tensorflow image used is the most recent one still using keras2, to be compatible with the 4years old code.
+
+for the nvidia access, if installing the driver did not install nvidia-container-toolkit, install it.
+https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#with-dnf-rhel-centos-fedora-amazon-linux-azure-linux
+
+Check installation :
+https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html#automatic-cdi-specification-generation
+nvidia-ctk cdi list
+
+Then pull the image corresponding to the last kerasv2 on tensorflow :
+podman pull tensorflow/tensorflow:2.15.0-gpu
+
+Check that podman has access to your GPU : 
+podman run --rm --security-opt=label=disable --device=nvidia.com/gpu=all ubuntu nvidia-smi
+
+Now, getting the docker running :
+mkdir /tmp/dataset
+podman run -it --gpus all --ipc=host -v /home/sft/ngt/BlockSparsityyTraning/:/dockerx -v /tmp/dataset/:/imagenet -w /dockerx tensorflow:2.15.0-gpu bash
+
+
+Issues :
+- no module named scipy : need to pip install it, without breaking our version of numpy 1.26.2 for tensorflow
+scipy wants 2.4.6 tensorflow2.15.0 want numpy less than 2.0.0. 
+[AT EACH RESTART]
+pip install scipy numpy==1.26.4  
+- the log folder is the wrong name used to be x...31, now needs to be renamed x...31 in the code
+- imagenet dataset is 150GB, CIFAR is less than a GB. We have CIFAR10 working, need to try imagenet later.
+
+
+then, when running the actual test.py with CIFAR set to true, IMAGENET to False :
+if we want to use an already-downloaded archive, we need to put it in /root/.keras/datasets ($KERAS_HOME/datasets) of the container and rename it to 
+download dataset from https://cave.cs.toronto.edu/kriz/cifar-10-python.tar.gz put it in /dockerx/
+rename it to cifar-10-batches-py.tar.gz (NOT cifar-10-batches-py-target.tar.gz)
+because older version of keras NOT the current one
+[AT EACH RESTART]
+cd /root/
+mkdir .keras
+cd .keras/
+mkdir datasets
+cd /dockerx/
+cp cifar-10-batches-py.tar.gz /root/.keras/datasets 
+
+
+- The previous value of the number of Hessian epochs was 500; it took more than an hour with 8% GPU utilization. Should I reduce it?
+Am I overfitting when using the small CIFAR10 instaed of imagenet 150GB? 
+
+- the name of the logs-* folder used to control the execution of the algorithm.
+Now, with the changes, bash test.sh reset / test.py create a Dense and Sparse folder.
+Keep Dense as a checkpoint, or copy paste it when needed. 
+bash test.sh / test_user.py uses the MACHINE variable to modify and overwrite logs-$MACHINE-sparse-<ID> 
+Rename the folders regularly to keep them or ensure you are correctly training from scratch.
+
+
+WHICH IMAGENET IS IT ?
+The article mentions imagenet1k and imagenet20, so what should be downloaded then?
+the function is the repo tries to get 
+CLASS_INDEX_PATH = ('https://storage.googleapis.com/download.tensorflow.org/'
+                    'data/imagenet_class_index.json')
+if CLASS_INDEX is None:
+    fpath = keras_utils.get_file(
+        'imagenet_class_index.json',
+        CLASS_INDEX_PATH,
+        cache_subdir='models',
+        file_hash='c2c37ea517e94d9795004a39431a14cb')
+    with open(fpath) as f:
+        CLASS_INDEX = json.load(f)
+
+https://www.tensorflow.org/datasets/catalog/imagenet2012
+This expalins it, there are subfolders train/ and data/, in the original one. Need some kind of registration.
+
+First day summary(Claude)
+Datasets not batched (test.py): from_tensor_slices gives single 32×32×3 images, but the model wants batches. I added .batch(128).
+Label/loss mismatch (test.py): to_categorical produced one-hot labels, but SparseCategoricalCrossentropy expects class numbers. I removed the conversion.
+No CIFAR path in test_user.py at all: with IMAGENET=False, the datasets, the model and data_dir were never defined. I added CIFAR data and model blocks in the test.py style.
+Hessian code hard-wired to /imagenet/train in two places in boom(). It now uses hessian_ds.
+The Hessian pass is very slow: about 6 minutes per layer, so about 5–6 hours for 500 batches. That's why I stopped it.
+My mistake: I first misread CIN/COUT as the block-mask shape and told you the pass was near the end when it was about a third done. CLAUDE.md now warns about this.
