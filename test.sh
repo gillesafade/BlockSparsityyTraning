@@ -3,17 +3,21 @@
 #export IMAGENET_OPT=ADAM
 #export EPOCH=2
 
-#python /dockerx/test.py
+#python $DOCKERX/test.py
 
 
-export PYTHONPATH=/dockerx/keras_applications
+# code directory: /dockerx in the container; outside one, defaults to this script's directory
+export DOCKERX=${DOCKERX:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
+export PYTHONPATH=$DOCKERX/keras_applications
 export IMAGENET_OPT=SGD
-export MACHINE=QstepEuc   # test.py writes logs-$MACHINE-dense+sparse-<ID>, test_user.py will overwrite logs-$MACHINE-sparse-<ID> copy and rename when needed
-export IMAGENET=/imagenet #done tesstingEuc, QstepEuc
+export MACHINE=oneshotImagenet   # test.py writes logs-$MACHINE-dense+sparse-<ID>, test_user.py will overwrite logs-$MACHINE-sparse-<ID> copy and rename when needed
+export IMAGENET=/shared 
 export TF_CPP_MIN_LOG_LEVEL=3
 export HESSIAN=1
 export BLOCK_SPARSE=1
-export PRUNE_SCHEDULE=gradual   # gradual: set_block_sparsity, priority: set_block_sparsity_priority
+export BATCH=64              # ImageNet 224x224 on the 12 GB GPU: 128 runs out of memory#deprecated
+export HESSIAN_SUB_BATCH=4   # GradientTwoFast images per jacobian; 8 is for CIFAR 32x32
+export PRUNE_SCHEDULE=priority   # gradual: set_block_sparsity, priority: set_block_sparsity_priority
 if [[ $1 == 'installtfmot' ]]
 then
      pip install -q tensorflow_model_optimization
@@ -21,34 +25,37 @@ fi
 # Classically train network
 if [[ $1 == 'reset' ]] 
 then
-    export EPOCH=30
+    export EPOCH=0
     unset ZEROS
 
-    python3 /dockerx/test.py
+    python3 $DOCKERX/test.py
     exit
 fi
 
 #exit
 
+#precompute the hessian
 export EPOCH=1
 
 unset ZEROS
-for i in #0 #
+for i in 0 
 do
     echo $i
-    python3 /dockerx/test_user.py  #| grep -v ETA  
+    python3 $DOCKERX/test_user.py  #| grep -v ETA  
 done
-# gradual sparsify
+
+# sparsify (PRUNE_SCHEDULE: gradual = a step per call, priority = all layers to 50% in this first call;
+# with priority the 15 calls below are then fine-tuning only)
 export ZEROS="zeros"
 export EPOCH=1
-python3 /dockerx/test_user.py  #| grep -v ETA
+python3 $DOCKERX/test_user.py  #| grep -v ETA
 
 for j in 0 #1 2 3 4
 do
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 
     do
 	echo $j$i
-	python3 /dockerx/test_user.py  #| grep -v ETA  
+	python3 $DOCKERX/test_user.py  #| grep -v ETA  
     done
 done
 exit
@@ -56,5 +63,5 @@ exit
 for i in #1 2 3 4 5 6 7
 do
     echo $i
-    python3 /dockerx/test_user.py  #| grep -v ETA  
+    python3 $DOCKERX/test_user.py  #| grep -v ETA  
 done

@@ -22,6 +22,8 @@ podman run --rm --security-opt=label=disable --device=nvidia.com/gpu=all ubuntu 
 Now, getting the docker running :
 mkdir /tmp/dataset
 podman run -it --gpus all --ipc=host -v /home/sft/ngt/BlockSparsityyTraning/:/dockerx -v /tmp/dataset/:/imagenet -w /dockerx tensorflow:2.15.0-gpu bash
+With the imagenet actually downloaded, do :
+podman run -it --gpus all --ipc=host -v /home/sft/ngt/BlockSparsityyTraning/:/dockerx -v /home/sft/imagenet_dataset/:/imagenet -w /dockerx tensorflow:2.15.0-gpu bash
 
 
 Issues :

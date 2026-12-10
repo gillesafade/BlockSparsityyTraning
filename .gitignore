@@ -3,4 +3,4 @@ logs-*-sparse-*
 logs-*-dense-*
 
 keep first few logs
-!/logs-xsjfislx31-*
+#!/logs-xsjfislx31-*

@@ -263,8 +263,8 @@ def set_block_sparsity(
     
     H = sorted(H)
     #Comment here for Fast or Slow gradual psarsification
-    #Q_step = [20, 15, 10]
-    Q_step = [12, 8, 5] 
+    Q_step = [20, 15, 10]
+    #Q_step = [12, 8, 5] 
     
     for l in model2.layers:
         if type(l) == SparseBlockConv2d :
@@ -329,7 +329,7 @@ def set_block_sparsity_priority(
 
             while A : 
             
-                if Z == NZG:
+                if NZG >= Z:
                     A = False
                     continue
 
@@ -362,7 +362,7 @@ def set_block_sparsity_priority(
                     
                     if r.find("Nothing")<0:  G = True
                     else:  G = False
-        if G: break
+        #if G: break#this way, all layers in one epoch
 
     return None
 
@@ -1472,18 +1472,18 @@ class SparseBlockConv2d(tf.keras.layers.Conv2D):
         zero_rate = 1 - sparse_rate
 
         count = 0
-        #GradientGradient(top of file) and get_gamma_w_cnout() decide the pruning method.
+        #GradientGradient (top of file) and get_gamma_w_cnout() decide the pruning method:
         # GradientGradient+volume by L1 =block Optimal Brain Damage
-        # else
         # volume by L1 = sum |w_i|
         # volume by euc = sum w_i**2 =L2
         # volume by var = sum (w_i-mean(w_i))  
 
-        K = self.kernel**2  if GradientGradient else  self.kernel #this is elementwise multiplication
+        K = self.kernel**2  if GradientGradient else  self.kernel
         ## Optimal Brain Damage (LeCun et al. 1990): zeroing weight i raises the loss by
         ## about 1/2 H_ii w_i^2, H_ii = the Hessian diagonal that GradientTwo 
-        ## stores with set_gradient, >= 0. AA is that saliency
+        ## stored with set_gradient(), >= 0).
         ## and volume_by_l1 sums it over each block : the block OBD saliency.
+
         ## Before the first Hessian pass the stored diagonal is all zeros: H_ii = 1 then,
         ## i.e. magnitude pruning by w^2. for first iteration, hence in test.sh the "useless" iteration
         H = self.get_gradient()

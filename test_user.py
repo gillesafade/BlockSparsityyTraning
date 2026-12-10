@@ -51,7 +51,8 @@ class SparseModel(keras.callbacks.Callback):
             
             # all layers in one pass; GradientTwo: one layer at a time, less memory. 
             # GradientTwoFast currently breaks : eager mode+tf jacobian 
-            G = GradientTwoFast(self.model,self.qtest,False
+            G = GradientTwoFast(self.model,self.qtest,False,
+                            #sub_batch = int(os.environ.get("HESSIAN_SUB_BATCH", 8))
                             #True if machine == "xsjfislx31" else False
             )
             R = G.trace_hack_paolo(save_trace=True)
@@ -73,17 +74,11 @@ class SparseModel(keras.callbacks.Callback):
 #                set_block_sparsity(self.model, None, False ,False,row_sparse)            
     
             
-IMAGENET = False
-CIFAR = True
+IMAGENET = True
+CIFAR = False
 DENSE=False
 
 def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shape = (224,224) ):
-
-        
-        #
-        #for i in val_ds:
-        #    #T = get_hessian_(model2, i[0])
-        #    T = get_hessian_j(model2, i[0],i[1])
 
     print("Evaluate")
     result = model2.evaluate(val_ds, verbose = 1) #2 if 'ZEROS' in os.environ else 1)
@@ -100,25 +95,7 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
     #import pdb; pdb.set_trace()
     C = [ model_checkpoint_callback]
     if 'HESSIAN'  in os.environ or 'ZEROS' in os.environ:
-        if CIFAR:
-            # CIFAR equivalent of train_ds_2.take(200) below. It is passed to
-            # the SparseModel callback, which only uses it if HESSIAN is
-            # enabled in on_epoch_begin (currently hard-coded to False there).
-            qtest = hessian_ds.take(200)
-        elif 'HESSIAN'  in os.environ:
-            train_ds_2 = tf.keras.preprocessing.image_dataset_from_directory(
-                data_dir+"/train/", 
-                #subset="training",
-                seed = 123,
-                label_mode = 'int',
-                image_size=(224,224),
-                batch_size=64
-                #batch_size=64
-            )
-            qtest = train_ds_2.take(200)
-            del train_ds_2
-        else:
-            qtest = train_ds.take(200)
+        qtest = hessian_ds.take(200)#is deactivated for now in on_epoch_begin
 
         C.append(SparseModel(qtest))
 
@@ -152,24 +129,9 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
             from hessian import  HessianMetrics, GradientTwo, GradientTwoFast
             from fit import  FITMetrics, Gradient
 
-            if CIFAR:
-                # post-training Hessian: per-layer trace stored with
-                # set_hessian(), then used by set_block_sparsity() in the next
-                # run to pick how fast each layer gets zeroed (12/8/5 %)
-                qtest = hessian_ds.take(HESSIAN_BATCHES)
-            else:
-                print("reading training set",data_dir+"/train/")
-                train_ds = tf.keras.preprocessing.image_dataset_from_directory(
-                    data_dir+"/train/",
-                    #subset="training",
-                    seed = 1024-1,
-                    label_mode = 'int',
-                    image_size= shape,
-                    #batch_size=128
-                    batch_size=32
-                )
-
-                qtest = train_ds.take(HESSIAN_BATCHES)
+            # post-training Hessian: per-layer trace stored with
+            # set_hessian(), then used by set_block_sparsity() next python test_user.py
+            qtest = hessian_ds.take(HESSIAN_BATCHES)
             if False:
                 # Fisher/Information
                 F = FITMetrics(model2, qtest)
@@ -178,9 +140,9 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
         
             else: # True :
 
-                # gradient of gradient information about this solution point 
-                # all layers in one pass; GradientTwo: one layer at a time, less memory
-                G = GradientTwoFast(model2,qtest,False
+                # GradientTwoFast all layers in one pass; GradientTwo: one layer at a time, less memory
+                G = GradientTwoFast(model2,qtest,False,
+                                #sub_batch = int(os.environ.get("HESSIAN_SUB_BATCH", 8))
                                 #True if machine == "xsjfislx31" else False#DECIDES IF EVERY LAYER OR ONLY ONE
                 )
                 R = G.trace_hack_paolo(save_trace=True)
@@ -188,7 +150,6 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
                 # gradient information about this solution point 
                 G2 = Gradient(model2,qtest)
                 R2 = G2.trace_hack_paolo()
-                GradientGradient = False
 
 
             print(R)
@@ -276,6 +237,7 @@ if __name__ == "__main__":
         # which expects class indices, not one-hot vectors
         #y_train = to_categorical(y_train)
         #y_test = to_categorical(y_test)
+
         # convert from integers to floats
         x_train = x_train.astype('float32')
         x_test = x_test.astype('float32')
@@ -291,24 +253,17 @@ if __name__ == "__main__":
         #   shuffle= argument is ignored for datasets). The ImageNet path gets
         #   shuffling for free from image_dataset_from_directory (shuffle=True
         #   by default), so we add it here to keep the same behaviour.
-        #   tf.data keeps a buffer of 10000 samples and draws randomly from it,
-        #   10000 of the 50000 images is an approximate shuffle
-        #   the valset is not shuffled since order does not change evaluation.    
         BATCH = int(os.environ.get("BATCH", 128))
         train_ds = tf.data.Dataset.from_tensor_slices((x_train, y_train)) \
                      .shuffle(10000).batch(BATCH).prefetch(tf.data.AUTOTUNE)
         val_ds   = tf.data.Dataset.from_tensor_slices((x_test, y_test)) \
                      .batch(BATCH).prefetch(tf.data.AUTOTUNE)
         # hessian_ds: the sample set for the Hessian estimate (GradientTwo in
-        #   hessian.py), the CIFAR replacement for the datasets boom() reads
-        #   from data_dir+"/train/" in the ImageNet path. It mirrors those:
-        #   batch 32 and seed 1024-1, as in the post-training hessian dataset.
-        #   It is separate from train_ds because:
+        #   hessian.py). It is separate from train_ds because:
         #   - GradientTwo divides the loss and the second derivative by the
         #     batch size, so the batch size changes the per-layer values that
         #     set_block_sparsity() ranks; 32 keeps the original value.
-        #   - take(HESSIAN_BATCHES=500) * 32 = 16000 images; with train_ds
-        #     (batch 128) 500 batches would exceed the 50000 CIFAR images and
+        #   - take(HESSIAN_BATCHES=500) * 128 would exceed the 50000 CIFAR images and
         #     take() would silently return only 391.
         #   The seed makes the sample sequence reproducible between runs, but
         #   it still reshuffles on each pass (once per layer).
@@ -319,6 +274,7 @@ if __name__ == "__main__":
     if   IMAGENET :
 
         data_dir = os.environ['IMAGENET']
+        BATCH = int(os.environ.get("BATCH", 192))
         print("reading training set",data_dir+"/train/")
         train_ds = tf.keras.preprocessing.image_dataset_from_directory(
             data_dir+"/train/", 
@@ -335,7 +291,7 @@ if __name__ == "__main__":
         train_ds = train_ds.with_options(options)
         
         # Preprocess the images
-        train_ds = train_ds.map(resize_with_crop)
+        train_ds = train_ds.map(resize_with_crop).prefetch(tf.data.AUTOTUNE)
         #train_ds = train_ds[0:50000]
 
         print("reading validation set", data_dir+"/val")
@@ -344,12 +300,21 @@ if __name__ == "__main__":
             #subset="validation",
             label_mode = 'int',
             image_size=(x, y),
-            #batch_size=128
-            batch_size=192
+            batch_size=BATCH
         )
 
         val_ds = val_ds.with_options(options)
-        val_ds = val_ds.map(resize_with_crop)
+        val_ds = val_ds.map(resize_with_crop).prefetch(tf.data.AUTOTUNE)
+
+        # hessian_ds: the ImageNet sample set for the Hessian estimate, but for CIFAR.
+        print("reading hessian set", data_dir+"/train/")
+        hessian_ds = tf.keras.preprocessing.image_dataset_from_directory(
+            data_dir+"/train/",
+            seed = 1024-1,
+            label_mode = 'int',
+            image_size=(x, y),
+            batch_size=32
+        ).map(resize_with_crop)
 
 
     if CIFAR:

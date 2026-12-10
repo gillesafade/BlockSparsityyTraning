@@ -1,12 +1,13 @@
 """Test accuracy (inference mode, TF32 off as in compare_estimators2.py) of saved weight files,
 on the first 2000 CIFAR test images (same subset as the earlier 0.400) and on all 10000.
 Also: which variables differ between my_weights.model and checkpoint of the same folder.
-Args: paths relative to /dockerx, e.g. logs-xsjfislx31/my_weights.model
+Args: paths relative to $DOCKERX (default /dockerx), e.g. logs-xsjfislx31/my_weights.model
 
 Example : python eval_acc.py logs-testing-sparse-0/my_weights.model logs-testingFast-sparse-0/my_weights.model logs-testingL1-sparse-0/my_weights.model
 """
-import sys
-sys.path.insert(0, '/dockerx'); sys.path.insert(0, '/dockerx/keras_applications')
+import os, sys
+DOCKERX = os.environ.get('DOCKERX', '/dockerx')
+sys.path.insert(0, DOCKERX); sys.path.insert(0, os.path.join(DOCKERX, 'keras_applications'))
 import numpy as np, tensorflow as tf
 tf.config.experimental.enable_tensor_float_32_execution(False)
 import tensorflow.keras as keras, keras.backend as K
@@ -22,7 +23,7 @@ xte = xte.astype('float32') / 255.0; yte = yte[:, 0]
 
 snap = {}
 for f in sys.argv[1:]:
-    model.load_weights('/dockerx/' + f).expect_partial()
+    model.load_weights(os.path.join(DOCKERX, f)).expect_partial()
     p = model.predict(xte, batch_size=500, verbose=0)
     pred = p.argmax(1)
     nll = -np.log(np.maximum(p[np.arange(len(yte)), yte], 1e-12))

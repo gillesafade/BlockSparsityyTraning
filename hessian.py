@@ -140,15 +140,12 @@ class GradientTwo:
         ## labels drawn in _fisher_diagonal, seeded so that a pass is reproducible
         self.rng = tf.random.Generator.from_seed(1024-1)
 
-    ## OLD, replaced by _fisher_diagonal. It computed H x vector of 1s 
-    ## (the row sums of the Hessian: tape.gradient of a non-scalar target sums over it),
-    ## NOT the diagonal, with BatchNorm in training mode (not positive semi-definite,
-    ## and it updated the BN moving statistics).
-    ## Same computation as before for ONE batch and ONE layer's kernel,
-    ## compiled into a TF graph with tf.function instead of run eagerly
+    ## OLD. It computed H*(vector of 1s) the row sums of the Hessian, NOT the diagonal.
+    ## (tape.gradient of a non-scalar target sums over it).
+    ## Same computation as before but with tf.function instead of run eagerly
     ## op by op (eager kept the GPU at ~10%, ~18x slower).
-    ## reduce_retracing=True: TF recompiles (re-"traces") the graph only
-    ## when the kernel shape changes, not for every layer.
+    ## reduce_retracing : TF recompiles (re-"traces") the graph only
+    ## when the kernel shape changes, so skipped some layers.
     # @tf.function(reduce_retracing=True)
     # def _second_derivative(self, x, y, kernel):#because of Grappler(tf.trace) not bit-exact to old code, but tiny noise
     #     bs = tf.cast(tf.shape(x)[0], tf.float32)
@@ -162,22 +159,11 @@ class GradientTwo:
     #     h = outer_tape.gradient(grads, kernel)
     #     return h #/ bs
 
-    ## Diagonal of the Hessian of the loss w.r.t. ONE layer's kernel, summed over
-    ## ONE batch, estimated by the true Fisher: each image's squared gradient, with
-    ## a label drawn from the model's own prediction p (not the data label).
-    ##  - BatchNorm in inference mode (training=False): the loss the pruned model
-    ##    is used with, and the BN moving statistics stay untouched. The logits
-    ##    are then piecewise linear in one layer's kernel, so its Hessian is its
-    ##    Gauss-Newton matrix, and the true Fisher is an unbiased estimate of the
-    ##    Gauss-Newton diagonal, i.e. of H_ii itself.
-    ##  - It is >= 0, as the OBD score in zeros_volumes_per_block needs.
-    ##  - Assumes the model outputs probabilities (softmax top, loss not from_logits).
-    ## tape.jacobian gives the per-image gradients (B, kh, kw, cin, cout) in one
-    ## vectorised backward pass.
-    ## name (the layer's name, otherwise unused) makes tf.function compile once per
-    ## LAYER: compiled once per kernel shape, a function kept differentiating w.r.t.
-    ## the kernel of the first layer it was compiled for, and returned that layer's
-    ## result for every later layer of the same shape (the old _second_derivative too).
+    ## Diagonal of the Hessian of the loss w.r.t. estimated by the true Fisher, 
+    ## with label drawn from the model's own prediction p (not the data label).
+    ## It is >= 0, as the OBD score in zeros_volumes_per_block needs.
+    ## Assumes the model outputs probabilities (softmax top, loss not from_logits).
+    ## name makes tf.function compile once per LAYER, instead of only when the kernel shape changes
     @tf.function(reduce_retracing=True)
     def _fisher_diagonal(self, x, kernel, name):
         with tf.GradientTape() as tape:
@@ -202,10 +188,8 @@ class GradientTwo:
 
     def trace_hack_paolo(self, save_trace : bool = False):
         """
-        For each SparseBlockConv2d layer not yet at its target sparsity: store the
-        Hessian diagonal of its kernel (set_gradient(), used for block score) and,
-        with save_trace, its mean over the unmasked weights, tr(H)/n (set_hessian(),
-        used to rank the layers in set_block_sparsity()).
+        compute the Hessian diagonal each layer's kernel set_gradient() and,
+        with save_trace, its mean over the unmasked weights, tr(H)/n set_hessian()
         """
         trace = 0.0
         tr = [ ]
@@ -235,8 +219,6 @@ class GradientTwo:
                     Z = int(self.sparse_rate*COUT*CIN)
                     NZG = CIN*COUT - sum(sum(gamma))
                     A = CIN//8==0 or  COUT//8==0#the layer must be at least be bigger than 8by8
-                    # (Rare) when the next layer is pruned, sometime some blocks of the current one become obsolete
-                    # They don't contribute to the gradient anymore, so they count as 0 blocks without being full of zeroes
                     if A or  NZG >= Z:
                         continue
                     #import pdb; pdb.set_trace()
@@ -244,9 +226,8 @@ class GradientTwo:
                     
                     layer.set_gradient(hv)
                     #t = tf.reduce_sum(hv)
-                    ## per weight, so that layers of different sizes compare. Masked
-                    ## weights have H_ii = 0: dividing by all the weights would make a
-                    ## layer look flatter the more it is pruned
+                    ## per weight, to normalize layers of different number of weights.
+                    ## Masked weights have H_ii = 0
                     kh, kw = layer.kernel.shape[:2]
                     t = tf.reduce_sum(hv)/(kh*kw*tf.reduce_sum(gamma))   # unmasked weights
                     if save_trace:
@@ -266,33 +247,21 @@ class GradientTwoFast(GradientTwo):
     """
     Same quantities as GradientTwo, computed for all layers at once.
 
-    For each SparseBlockConv2d layer not yet at its target sparsity, it stores the
-    Hessian diagonal of the kernel (true Fisher, BatchNorm in inference mode, see
-    GradientTwo._fisher_diagonal) with set_gradient, and its mean over the unmasked
-    weights with set_hessian. The results are per layer, as with GradientTwo.
-
     Motivation: GradientTwo runs one forward and one backward pass through the
-    whole network per batch and PER LAYER, and compiles one function per layer
-    (the layer name is part of the compile key, see GradientTwo._fisher_diagonal).
-    In the CIFAR runs this pass was ~85 % of the sparsification time: ~430 s per
-    call for 52 layers, about half of it compiling. Here one forward and one
-    backward pass per sub-batch give the per-image gradients of every selected
-    kernel together (tape.jacobian w.r.t. the list of kernels), and the function
-    is compiled once per set of layers: ~50 s for 52 layers on an RTX 3060.
+    whole network per batch and PER LAYER. 
+    In CIFAR,  ~430 s per call for 52 layers, about half of it compiling. 
+    Here  ~50 s for 52 layers on an RTX 3060.
 
     Each image gets ONE label drawn from the model's prediction, shared by all
     layers: each layer's estimate is still unbiased, the sampling noise is only
     correlated between layers.
 
     MEMORY WARNING: the jacobian holds the per-image gradient of every selected
-    kernel, i.e. sub_batch x (total number of weights of the selected layers)
-    floats, and the vectorised (pfor) backward pass keeps the activations of the
-    whole network for each of the sub_batch images. For ResNet50 on
-    CIFAR 32x32 with sub_batch=8 and all 52 layers: 8 x 23.5 M x 4 bytes = 0.75 GB
-    for the gradients alone, ~4 GB peak on the GPU. At ImageNet resolution
-    (224x224) the activations are ~49x larger: use sub_batch=1 or 2, or GradientTwo.
+    kernel, i.e. sub_batch x (total number of weights of the selected layers) floats.
+    For ResNet50 on CIFAR (32x32) with sub_batch=8 and all 52 layers: 8 x 23.5 M x 4 bytes = 0.75 GB
+    for the gradients alone, ~4 GB peak on the GPU. 
+    For ImageNet (224x224), >>12GB peak on the GPU.
     Too large a sub_batch fails with ResourceExhaustedError (GPU out of memory).
-    The memory grows with the remaining layers, not with one layer as in GradientTwo.
     """
 
     def __init__(self, model, ds, step : bool = True, sparse_rate : int = 0.5,
@@ -308,12 +277,8 @@ class GradientTwoFast(GradientTwo):
         u = self.rng.uniform(tf.shape(p), 1e-20, 1.0)
         return tf.argmax(tf.math.log(p + 1e-30) - tf.math.log(-tf.math.log(u)), axis=1)
 
-    ## Sum over the sub-batch of the squared per-image gradient, for every kernel of
-    ## `kernels`, from one forward and one backward pass.
-    ## names (the layers' names, otherwise unused): compiled once per SET of layers.
-    ## Without it, a function compiled for one list of kernels keeps differentiating
-    ## w.r.t. those kernels when it is called with another list of the same shapes
-    ## (the bug fixed in GradientTwo._fisher_diagonal).
+    ## Sum over the sub-batch of the squared per-image gradient, for every kernel.
+    ## name makes tf.function compile once per LAYER, instead of only when the kernel shape changes
     @tf.function(reduce_retracing=True)
     def _fisher_diagonals(self, x, y, kernels, names):
         with tf.GradientTape() as tape:
@@ -340,12 +305,11 @@ class GradientTwoFast(GradientTwo):
 
     def trace_hack_paolo(self, save_trace : bool = False):
         """
-        As GradientTwo.trace_hack_paolo: for each SparseBlockConv2d layer not yet at its
-        target sparsity, store the Hessian diagonal (set_gradient) and, with save_trace,
-        its mean over the unmasked weights (set_hessian). With self.step: only the first
-        such layer. All selected layers are computed in one pass.
+        for each SparseBlockConv2d layer not yet at its target sparsity, 
+        compute the Hessian diagonal each layer (set_gradient()).
+        With save_trace, its mean over the unmasked weights, tr(H)/n (set_hessian()).
+        All selected layers are computed in one pass.
         """
-        ## 1. the layers to compute, same conditions as GradientTwo
         todo = []
         for layer in self.model.layers:
             if type(layer) == SparseBlockConv2d and len(layer.trainable_variables) > 0:
@@ -360,7 +324,6 @@ class GradientTwoFast(GradientTwo):
                 if self.step: break
         if len(todo)==0 : return 0
 
-        ## 2. one pass for all of them. TF32 off, see GradientTwo.trace_hack_paolo
         tf32 = tf.config.experimental.tensor_float_32_execution_enabled()
         tf.config.experimental.enable_tensor_float_32_execution(False)
         try:
@@ -368,7 +331,6 @@ class GradientTwoFast(GradientTwo):
         finally:
             tf.config.experimental.enable_tensor_float_32_execution(tf32)
 
-        ## 3. store per layer
         tr = [ ]
         for (layer, gamma, Z, NZG), hv in zip(todo, diags):
             layer.set_gradient(hv)

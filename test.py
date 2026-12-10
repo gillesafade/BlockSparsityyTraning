@@ -49,8 +49,8 @@ def resize_with_crop(image, label):
     return (i, label)
 
             
-IMAGENET = False
-CIFAR = True
+IMAGENET = True
+CIFAR = False
 
 def boom(model2, opt, train_ds,val_ds, x : int = 1 ):
         
@@ -163,7 +163,7 @@ if __name__ == "__main__":
     if   IMAGENET :
 
         data_dir = os.environ['IMAGENET']
-        
+        BATCH = int(os.environ.get("BATCH", 128))   # 128 may not fit a 12 GB GPU at 224x224
         print("reading training set")
         train_ds = tf.keras.preprocessing.image_dataset_from_directory(
             data_dir+"/train/", 
@@ -171,10 +171,10 @@ if __name__ == "__main__":
             seed = 123,
             label_mode = 'int',
             image_size=(224, 224),
-            batch_size=128
+            batch_size=BATCH
         )
-        # Preprocess the images
-        train_ds = train_ds.map(resize_with_crop)
+        # Preprocess the images; prefetch: prepare the next batches during the GPU step
+        train_ds = train_ds.map(resize_with_crop).prefetch(tf.data.AUTOTUNE)
         #train_ds = train_ds[0:50000]
 
         print("reading validation set")
@@ -183,9 +183,9 @@ if __name__ == "__main__":
             #subset="validation",
             label_mode = 'int',
             image_size=(224, 224),
-            batch_size=128
+            batch_size=BATCH
         )
-        val_ds = val_ds.map(resize_with_crop)
+        val_ds = val_ds.map(resize_with_crop).prefetch(tf.data.AUTOTUNE)
         
         
         
