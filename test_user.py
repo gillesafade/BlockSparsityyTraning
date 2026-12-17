@@ -19,6 +19,15 @@ PRUNE_SCHEDULE = os.environ.get('PRUNE_SCHEDULE', 'gradual')
 if PRUNE_SCHEDULE not in ('gradual', 'priority'):
     raise ValueError("PRUNE_SCHEDULE=%s, expected gradual or priority" % PRUNE_SCHEDULE)
 
+## Fine-tuning recipe, ImageNet only (CIFAR always uses keras):
+##   keras: the runs so far. SGD lr 0.001 without momentum, images squashed to
+##          224x224, no augmentation.
+##   torch: a usual PyTorch fine-tuning. SGD momentum 0.9, cosine decay of LR to 0,
+##          weight decay, random crop + flip, center-crop validation.
+RECIPE = os.environ.get('RECIPE', 'keras')
+if RECIPE not in ('keras', 'torch'):
+    raise ValueError("RECIPE=%s, expected keras or torch" % RECIPE)
+
 #from keras_applications.sparseresnet50 import ResNet50
 #from keras_applications.resnet50 import ResNet50
 
@@ -98,8 +107,11 @@ def boom(model2, opt, train_ds,val_ds, x : int = 1, data_dir = "/imagenet", shap
         qtest = hessian_ds.take(200)#is deactivated for now in on_epoch_begin
 
         C.append(SparseModel(qtest))
+    if IMAGENET and RECIPE == 'torch':
+        # learning rate reached at the end of each epoch (cosine schedule)
+        C.append(LambdaCallback(on_epoch_end = lambda epoch, logs: print(
+            "lr", K.get_value(model2.optimizer.learning_rate), flush = True)))
 
-    
     print("Train", os.environ["EPOCH"])
     epoch = int(os.environ["EPOCH"]) if "EPOCH" in os.environ else 30
     epoch *=x
@@ -271,7 +283,70 @@ if __name__ == "__main__":
                        .shuffle(10000, seed = 1024-1).batch(32)
 
 
-    if   IMAGENET :
+    if   IMAGENET and RECIPE == 'torch':
+        # The PyTorch ImageNet pipeline (torchvision transforms https://github.com/pytorch/examples/blob/main/imagenet/main.py):
+        #   train: short side resized to 256 (aspect ratio kept), 
+        # random 224x224 crop, random horizontal flip.
+        #   val : short side resized to 256, center 224x224 crop.
+        # image_dataset_from_directory (keras recipe, below) squashes the whole image to 224x224.
+        data_dir = os.environ['IMAGENET']
+        BATCH = int(os.environ.get("BATCH", 192))
+        TRAIN_BATCH = 192
+        RESIZE = 256   # torchvision Resize(256) before the 224 crop (this does 5% accuracy diff?)
+
+        def imagenet_files(d):
+            """(paths, labels) of the images in d/<class>/. Labels are the index of the
+            class folder in sorted order (000..999), as image_dataset_from_directory."""
+            classes = sorted(c for c in os.listdir(d) if os.path.isdir(os.path.join(d, c)))
+            paths, labels = [], []
+            for label, c in enumerate(classes):
+                for f in sorted(os.listdir(os.path.join(d, c))):
+                    if f.lower().endswith(('.bmp', '.gif', '.jpeg', '.jpg', '.png')):
+                        paths.append(os.path.join(d, c, f))
+                        labels.append(label)
+            print("Found %d files belonging to %d classes." % (len(paths), len(classes)))
+            return paths, labels
+
+        def load_resized(path):
+            """RGB image, float32 0..255, short side resized to RESIZE (aspect ratio kept)"""
+            image = tf.io.decode_image(tf.io.read_file(path), channels=3, expand_animations=False)
+            hw = tf.cast(tf.shape(image)[:2], tf.float32)
+            size = tf.cast(tf.round(hw * RESIZE / tf.reduce_min(hw)), tf.int32)
+            return tf.image.resize(image, size)   # bilinear, as image_dataset_from_directory
+
+        def train_map(path, label):
+            image = tf.image.random_crop(load_resized(path), (x, y, 3))#(this does 5% accuracy diff?)
+            image = tf.image.random_flip_left_right(image)
+            return tf.keras.applications.resnet50.preprocess_input(image), label
+
+        def eval_map(path, label):
+            image = tf.image.resize_with_crop_or_pad(load_resized(path), x, y)   # center crop
+            return tf.keras.applications.resnet50.preprocess_input(image), label
+
+        # the shuffles act on the file paths, before decoding, so cheaper
+        print("reading training set", data_dir+"/train/")
+        tp, tl = imagenet_files(data_dir+"/train/")
+        train_ds = tf.data.Dataset.from_tensor_slices((tp, tl)) \
+                     .shuffle(len(tp), seed = 123, reshuffle_each_iteration = True) \
+                     .map(train_map, num_parallel_calls = tf.data.AUTOTUNE) \
+                     .batch(TRAIN_BATCH).prefetch(tf.data.AUTOTUNE)
+        
+        print("reading validation set", data_dir+"/val")
+        vp, vl = imagenet_files(data_dir+"/val")
+        val_ds = tf.data.Dataset.from_tensor_slices((vp, vl)) \
+                   .map(eval_map, num_parallel_calls = tf.data.AUTOTUNE) \
+                   .batch(BATCH).prefetch(tf.data.AUTOTUNE)
+
+        # hessian_ds: the train files (no second listing) without augmentation, as val_ds.
+        #   Batch 32 and seed as in the keras recipe.
+        hessian_ds = tf.data.Dataset.from_tensor_slices((tp, tl)) \
+                       .shuffle(len(tp), seed = 1024-1) \
+                       .map(eval_map, num_parallel_calls = tf.data.AUTOTUNE) \
+                       .batch(32)
+        
+        STEPS_PER_EPOCH = math.ceil(len(tp) / TRAIN_BATCH)   # for the learning rate schedule
+
+    elif IMAGENET :
 
         data_dir = os.environ['IMAGENET']
         BATCH = int(os.environ.get("BATCH", 192))
@@ -359,7 +434,20 @@ if __name__ == "__main__":
                 utils   = keras.utils
             )
 
-            opt = keras.optimizers.SGD(learning_rate=0.001)
+            # boom() ignores its opt argument: this optimizer is the one used for training
+            if RECIPE == 'torch':
+                # Momentum 0.9. The learning rate decays from LR to 0 (cosine) over the
+                # EPOCH epochs of this call, so the whole fine-tuning must run in ONE call.
+                # Keras weight decay is decoupled (w -= lr*wd*w): 1e-3 is about
+                # PyTorch's coupled weight_decay=1e-4 with momentum 0.9.
+                LR = float(os.environ.get('LR', 0.01))
+                epochs = int(os.environ["EPOCH"]) if "EPOCH" in os.environ else 30
+                schedule = keras.optimizers.schedules.CosineDecay(
+                    LR, max(1, epochs * STEPS_PER_EPOCH))
+                opt = keras.optimizers.SGD(learning_rate=schedule, momentum=0.9,
+                                           weight_decay=1e-3)
+            else:
+                opt = keras.optimizers.SGD(learning_rate=0.001)
             loss = tf.keras.losses.SparseCategoricalCrossentropy()
 
 
@@ -414,7 +502,7 @@ if __name__ == "__main__":
         logs: print([ l.get_weights() for l in model2.layers]))
 
     print("Compile")
-
+    #Does not matter, the optimizer is in model2.compile
     if OPT == 'ADAM':
         print("ADAM")
         opt = keras.optimizers.Adam(learning_rate=0.001)
