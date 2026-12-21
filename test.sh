@@ -10,11 +10,12 @@
 export DOCKERX=${DOCKERX:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 export PYTHONPATH=$DOCKERX/keras_applications
 export IMAGENET_OPT=SGD # test.py only
-export MACHINE=fullRecipeImagenet   # test.py writes logs-$MACHINE-dense+sparse-<ID>, test_user.py will overwrite logs-$MACHINE-sparse-<ID> copy and rename when needed
+export MACHINE=block8x16Imagenet   # test.py writes logs-$MACHINE-dense+sparse-<ID>, test_user.py will overwrite logs-$MACHINE-sparse-<ID> copy and rename when needed
 export IMAGENET=/shared 
 export TF_CPP_MIN_LOG_LEVEL=3
 export HESSIAN=1
 export BLOCK_SPARSE=1
+export BLOCK=8x16           # start with reset when changing it
 export BATCH=64              # ImageNet 224x224 on the 12 GB GPU: 128 runs out of memory#deprecated
 export HESSIAN_SUB_BATCH=4   # GradientTwoFast images per jacobian; 8 is for CIFAR 32x32
 export PRUNE_SCHEDULE=priority   # gradual: set_block_sparsity, priority: set_block_sparsity_priority

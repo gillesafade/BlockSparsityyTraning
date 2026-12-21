@@ -6,8 +6,8 @@ import numpy as np
 import keras.backend as K
 from keras.callbacks import LambdaCallback
 from copy import deepcopy
-from sparse_conv_2d import SparseBlockConv2d
-from keras_applications.sparseresnet50 import ResNet50
+from sparse_conv_2d import SparseBlockConv2d, MakeItBlockSparse, BLOCK_DIM
+from keras_applications.resnet50 import ResNet50
 from run_folders import new_folders, load_source
 
 ## None: dense training from scratch
@@ -15,7 +15,6 @@ from run_folders import new_folders, load_source
 ## Either way outputs a new pair of folders logs-<MACHINE>-dense-<ID>
 ## and logs-<MACHINE>-sparse-<ID>
 LOAD_FROM = None # "logs-xsjfislx31-dense-0"
-#from keras_applications.resnet50 import ResNet50
 
 def check(model2, step : bool = False ):
     for l in model2.layers:
@@ -107,18 +106,8 @@ if __name__ == "__main__":
     OPT     = os.environ['IMAGENET_OPT']
 
     
-    BLOCK   = os.environ['BLOCK'] if 'BLOCK' in os.environ else "8x8"
-    if BLOCK == "8x8":
-        from keras_applications.sparseresnet50 import ResNet50
-    elif BLOCK == "4x4":
-        from keras_applications.sparseresnet50_4x4 import ResNet50
-    elif BLOCK == "4x8":
-        from keras_applications.sparseresnet50_4x8 import ResNet50
-    elif BLOCK == "8x4":
-        from keras_applications.sparseresnet50_8x4 import ResNet50
-    else:
-        from keras_applications.sparseresnet50 import ResNet50
-    print("MACHINE", machine)
+    # block size of the mask: BLOCK environment variable, read in sparse_conv_2d.py
+    print("MACHINE", machine, "BLOCK", BLOCK_DIM)
     
     load_dir, weights = None, None                  # from scratch
     if LOAD_FROM is not None:
@@ -204,7 +193,7 @@ if __name__ == "__main__":
     if CIFAR:
         print("CIFAR")
         inputs = keras.layers.Input(shape=(32,32,3))
-        model2 = ResNet50(
+        model = ResNet50(
             True,
             None,inputs,(32,32,3),
             classes = 10,
@@ -216,18 +205,21 @@ if __name__ == "__main__":
     if IMAGENET:
         print("IMAGENET MODEL")
         inputs = keras.layers.Input(shape=(224,224,3))
-        model2 = ResNet50(
+        model = ResNet50(
             True,
             'imagenet' if weights is None else None, #None,
             inputs,(224,224,3),
             classes = 1000,
-            sparse_training = False if weights is None else True,
             backend=K,
             layers = keras.layers,
             models = keras.models,
             utils   = keras.utils
         )
-        
+
+    # dense Keras model -> every Conv2D becomes a SparseBlockConv2d with a BLOCK_DIM mask,
+    # the same conversion as test_user.py, so the saved gamma shapes match
+    model2 = MakeItBlockSparse(model, BLOCK_DIM)
+
     if weights is not None:
         print("reading the weights", os.path.join(load_dir, weights))
         model2.load_weights(os.path.join(load_dir, weights))

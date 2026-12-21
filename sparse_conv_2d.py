@@ -7,9 +7,14 @@ from keras.callbacks import LambdaCallback
 from copy import deepcopy
 import scipy.stats as stats
 import re
+import os
 
 
-GradientGradient = True 
+GradientGradient = True
+
+NOT_PRUNED = ("conv1", "res2a_branch1", "res2a_branch2a", "res2a_branch2b", "res2a_branch2c")
+
+BLOCK_DIM = tuple(int(v) for v in os.environ.get('BLOCK', '8x8').split('x'))
 
 
 if False :
@@ -310,7 +315,7 @@ def set_block_sparsity_priority(
     H =  []
 
     for l in model2.layers:
-        if type(l) == SparseBlockConv2d :
+        if type(l) == SparseBlockConv2d :#and l.name not in NOT_PRUNED:
             H.append([l,l.get_hessian()])
     
     #H = sorted(H, key = lambda x: x[1])
@@ -406,7 +411,7 @@ def MakeItBlockSparse(
             new = SparseBlockConv2d.from_config(config)
             new.build(layer.input_shape)
             new.kernel.assign(layer.kernel)
-            if new.bias is not None and any(new.bias):
+            if layer.bias is not None: # We fill new.bias if it has any nonzero value? doesn't sound right.
                 new.bias.assign(layer.bias)
                 
             new._inbound_nodes.extend(layer._inbound_nodes)

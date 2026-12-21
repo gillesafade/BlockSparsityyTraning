@@ -8,7 +8,7 @@ import keras.backend as K
 from keras.callbacks import LambdaCallback
 from copy import deepcopy
 from sparse_conv_2d import SparseBlockConv2d, MakeItBlockSparse, \
-    check, set_block_sparsity,set_block_sparsity_priority,MakeItBackToDense, GradientGradient
+    check, set_block_sparsity,set_block_sparsity_priority,MakeItBackToDense, GradientGradient, BLOCK_DIM
 from run_folders import load_source, latest
 
 ## The sparse folder to work on that will be overwritten
@@ -225,7 +225,7 @@ if __name__ == "__main__":
 
 
     # Load from and save back to the same sparse folder; the dense one is never touched
-    print("MACHINE", machine)
+    print("MACHINE", machine, "BLOCK", BLOCK_DIM)
     names = ("my_weights.model", "my_weights_dense.model") if DENSE else ("my_weights.model",)
     if LOAD_FROM is not None:
         load_dir, weights = load_source(LOAD_FROM, names)
@@ -334,7 +334,7 @@ if __name__ == "__main__":
             opt = keras.optimizers.SGD(learning_rate=LR)
             loss = tf.keras.losses.SparseCategoricalCrossentropy()
 
-            model2 = MakeItBlockSparse(original_model)
+            model2 = MakeItBlockSparse(original_model, BLOCK_DIM)
             model2.compile(optimizer=opt,
                           loss=loss,
                           metrics=['accuracy'])
@@ -370,7 +370,7 @@ if __name__ == "__main__":
 
             
             #import pdb; pdb.set_trace()
-            model2 = MakeItBlockSparse(original_model)
+            model2 = MakeItBlockSparse(original_model, BLOCK_DIM)
             #model2 = original_model
             model2.compile(optimizer=opt,
                           loss=loss, 
